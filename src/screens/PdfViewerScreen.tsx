@@ -59,6 +59,7 @@ import {
 } from '../utils/chordProParser';
 import {transposeChord, parseAcorde, ESCALA, getKeyName, getKeyLabel, transposeKeyFifths} from '../utils/chordTransposer';
 import type {AccidentalPreference} from '../utils/chordTransposer';
+import {buildChordLine} from '../utils/chordLayout';
 import {loadVocalRange, VocalRangeData} from '../utils/vocalStorage';
 import {loadVocalOffset, saveVocalOffset, removeVocalOffset} from '../utils/vocalOffsetStorage';
 import {MELODIC_FAMILIES} from '../utils/melodicFamilies';
@@ -1358,8 +1359,10 @@ const VocalRecomModal: React.FC<{
  *   [Am]  [Do7]
  *   La raíz del
  *
- * Los acordes se alinean con su posición en la letra
- * usando caracteres de espacio.
+ * Los acordes se alinean con su posición en la letra.
+ * `buildChordLine` respeta esa columna siempre que haya espacio y desplaza
+ * el acorde lo mínimo necesario cuando dos quedarían pegados, de modo que
+ * nunca se tapan entre sí (por ejemplo "Fa#-" junto a "Mi").
  */
 const ChordProLineView: React.FC<{line: ChordProParsedLine}> = ({line}) => {
   if (line.type === 'empty') {
@@ -1379,13 +1382,7 @@ const ChordProLineView: React.FC<{line: ChordProParsedLine}> = ({line}) => {
   }
 
   if (line.type === 'chordpro') {
-    const chordChars = new Array(line.lyricLine.length).fill(' ');
-    for (const cp of line.chordPositions) {
-      for (let i = 0; i < cp.chord.length && cp.position + i < chordChars.length; i++) {
-        chordChars[cp.position + i] = cp.chord[i];
-      }
-    }
-    const chordDisplay = chordChars.join('').trimEnd();
+    const chordDisplay = buildChordLine(line.chordPositions);
 
     return (
       <Text style={styles.chordProBoth}>
