@@ -7,9 +7,10 @@
  * Estructura de la app:
  * 1. SettingsProvider: Context global de configuración
  * 2. AppContent: Lógica de inicialización y splash screen
- * 3. Tab.Navigator: 3 pestañas principales
- *    - Herramientas: metrónomo, biblioteca, transportador, cantos, carpetas
+ * 3. Tab.Navigator: 4 pestañas principales
+ *    - Herramientas: metrónomo, biblioteca, transportador
  *    - Afinar: afinador en tiempo real con micrófono
+ *    - Cantos y Voz: cantos, carpetas y rango vocal
  *    - Configuración: opciones generales y copia de seguridad
  *
  * Inicialización:
@@ -19,7 +20,7 @@
  * 4. Se oculta el splash screen con fade
  *
  * Navegación:
- * - Bottom Tab Navigator con 3 pestañas
+ * - Bottom Tab Navigator con 4 pestañas
  * - Las sub-herramientas se abren como modales (no tabs anidados)
  * - Lazy loading de herramientas con React.lazy
  */
@@ -32,8 +33,10 @@ import RNBootSplash from 'react-native-bootsplash';
 import {SettingsProvider, useSettings} from './src/contexts/SettingsContext';
 import {AfinadorScreen} from './src/screens/MainScreen';
 import {HerramientasScreen} from './src/screens/HerramientasScreen';
+import {CantosVozScreen} from './src/screens/CantosVozScreen';
 import {ConfiguracionScreen} from './src/screens/ConfiguracionScreen';
 import {COLORS} from './src/constants/theme';
+import {MicIcon} from './src/components/AppIcons';
 import {loadAllExtractedChordPros} from './src/utils/chordProExtractor';
 
 const Tab = createBottomTabNavigator();
@@ -140,6 +143,15 @@ function AppContent() {
               tabBarIcon: ({color}) => (
                 <Text style={{fontSize: 25, color}}>♪</Text>
               ),
+            }}
+          />
+          <Tab.Screen
+            name="CantosVoz"
+            component={CantosVozScreen}
+            options={{
+              tabBarLabel: 'Cantos y Voz',
+              tabBarIcon: ({color}) => <MicIcon color={color} size={22} />,
+              tabBarAccessibilityLabel: 'Cantos y Voz',
             }}
           />
           <Tab.Screen

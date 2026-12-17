@@ -66,7 +66,13 @@ import {MELODIC_FAMILIES} from '../utils/melodicFamilies';
 import {saveExtractedChordPro} from '../utils/chordProExtractor';
 import {useSettings} from '../contexts/SettingsContext';
 import {lookupMelodyData, computeRecommendedOffset, analyzeVocalFit} from '../utils/melodyAnalyzer';
-import {SongMelodyData, VocalVerdict} from '../utils/melodyTypes';
+import {getMelodyCenter} from '../utils/melodyUtils';
+import {SongMelodyData, VocalVerdict, VocalVerdictStatus} from '../utils/melodyTypes';
+import {
+  formatMidiNote,
+  formatSignedSemitones,
+  semitoneWord,
+} from '../utils/vocalUtils';
 import MelodyEditorModal from '../components/MelodyEditorModal';
 
 const detectOriginalKey = (text: string): number => {
@@ -466,7 +472,7 @@ export const PdfViewerScreen: React.FC<PdfViewerScreenProps> = ({
                   <Text style={styles.transposeLabel}>
                     {transposeOffset === 0
                       ? 'Original'
-                      : `${transposeOffset > 0 ? '+' : ''}${transposeOffset} semitonos`}
+                      : formatSignedSemitones(transposeOffset)}
                   </Text>
                 </TouchableOpacity>
                 <TouchableOpacity
@@ -799,7 +805,7 @@ export const PdfViewerScreen: React.FC<PdfViewerScreenProps> = ({
                     <Text style={styles.guardadosCardTitle}>{saved.name}</Text>
                     <Text style={styles.guardadosCardSubtitle}>
                       {saved.capo > 0 ? `Capo ${saved.capo}` : 'Sin capo'}
-                      {saved.offset !== 0 ? ` · ${saved.offset > 0 ? '+' : ''}${saved.offset} semitonos` : ''}
+                      {saved.offset !== 0 ? ` · ${formatSignedSemitones(saved.offset)}` : ''}
                     </Text>
                   </View>
                   <Text style={styles.guardadosCardArrow}>›</Text>
@@ -970,6 +976,55 @@ export const PdfViewerScreen: React.FC<PdfViewerScreenProps> = ({
 };
 
 /**
+ * Apariencia del veredicto vocal según el estado.
+ * Mantiene el mismo lenguaje visual para óptimo, aceptable, difícil y fuera de rango.
+ */
+const VERDICT_THEMES: Record<
+  VocalVerdictStatus,
+  {
+    title: string;
+    glyph: string;
+    color: string;
+    cardBackground: string;
+    cardBorder: string;
+    glyphColor: string;
+  }
+> = {
+  optimal: {
+    title: 'Óptimo',
+    glyph: '✓',
+    color: COLORS.accent,
+    cardBackground: '#0E1F16',
+    cardBorder: '#1D4B31',
+    glyphColor: '#06270F',
+  },
+  aceptable: {
+    title: 'Aceptable',
+    glyph: '✓',
+    color: '#FFC53D',
+    cardBackground: '#221B0B',
+    cardBorder: '#4D3D14',
+    glyphColor: '#2A1F00',
+  },
+  dificil: {
+    title: 'Difícil',
+    glyph: '!',
+    color: COLORS.warning,
+    cardBackground: '#231708',
+    cardBorder: '#4A3211',
+    glyphColor: '#2A1600',
+  },
+  fuera: {
+    title: 'Fuera de rango',
+    glyph: '✕',
+    color: COLORS.error,
+    cardBackground: '#230E0E',
+    cardBorder: '#4D1F1F',
+    glyphColor: '#2A0A0A',
+  },
+};
+
+/**
  * Modal de Recomendación Vocal.
  * Calcula el transporte óptimo basado en el rango vocal del usuario
  * y permite ajuste fino ±1 semitono antes de aplicar.
@@ -1002,6 +1057,7 @@ const VocalRecomModal: React.FC<{
   const [melodyData, setMelodyData] = useState<SongMelodyData | null>(null);
   const [melodyLoaded, setMelodyLoaded] = useState(false);
   const [showMelodyEditor, setShowMelodyEditor] = useState(false);
+  const [showAdvanced, setShowAdvanced] = useState(false);
 
   // Cargar offset guardado para este canto al montar
   useEffect(() => {
@@ -1043,7 +1099,7 @@ const VocalRecomModal: React.FC<{
           <Text style={styles.modalEmptyText}>
             {!chordProText
               ? 'No hay acordes disponibles para este canto.'
-              : 'Ve a Herramientas → Rango Vocal para configurar tu rango antes de usar esta función.'}
+              : 'Ve a Cantos y Voz → Rango Vocal para configurar tu rango antes de usar esta función.'}
           </Text>
         </View>
       </View>
@@ -1070,9 +1126,9 @@ const VocalRecomModal: React.FC<{
   const estimatedMelodicDrop = Math.min(chordSpan > 4 ? 3 : 2, 4);
 
   // Calcular offset base: 10% del rango vocal + preferencia del usuario
-  const userLower = vocalRange.lowerOctave * 12 + vocalRange.lowerNote;
-  const userUpper = vocalRange.upperOctave * 12 + vocalRange.upperNote;
-  const pref = vocalRange.preferenceOffset || 0;
+  const userLower = vocalRange.minMidi;
+  const userUpper = vocalRange.maxMidi;
+  const pref = vocalRange.tonePreferenceSemitones || 0;
 
   // Si hay datos de melodía, usarlos para calcular el offset óptimo
   // (coloca el rango melódico dentro del rango vocal del usuario).
@@ -1088,21 +1144,22 @@ const VocalRecomModal: React.FC<{
     ? computeRecommendedOffset(melodyData, vocalRange)
     : heuristicOffset;
 
-  const calculatedOffset = melodyOffset;
-
   // Offset de la familia seleccionada
   // adjustment === 0 significa "tonalidad original" (0 semitonos)
   const familyOffset = selectedFamily
     ? (() => {
         const adj = MELODIC_FAMILIES.find(f => f.id === selectedFamily)?.adjustment ?? 0;
-        return adj === 0 ? 0 : calculatedOffset + adj;
+        if (adj === 0) return 0;
+        return melodyLoaded && melodyData
+          ? computeRecommendedOffset(melodyData, vocalRange, adj)
+          : melodyOffset + adj;
       })()
     : null;
 
   // Prioridad: familia seleccionada > offset guardado > cálculo automático
   const baseOffset = familyOffset !== null
     ? familyOffset
-    : (loaded && savedOffset !== null ? savedOffset : calculatedOffset);
+    : (loaded && savedOffset !== null ? savedOffset : melodyOffset);
   const finalOffset = baseOffset + adjustment;
   const recommendedKeyIndex = ((originalKey + finalOffset) % 12 + 12) % 12;
   const targetFifths = transposeKeyFifths(originalFifths, finalOffset);
@@ -1113,25 +1170,54 @@ const VocalRecomModal: React.FC<{
     keyFifths: targetFifths,
     accidental: spelling,
   }));
-  const rangeText = `${ESCALA[vocalRange.lowerNote]}${vocalRange.lowerOctave} → ${ESCALA[vocalRange.upperNote]}${vocalRange.upperOctave}`;
+  const rangeLabel = `${formatMidiNote(userLower)} — ${formatMidiNote(userUpper)}`;
   const offsetText = finalOffset === 0
     ? 'Sin cambio'
-    : `${finalOffset > 0 ? '+' : ''}${finalOffset} semitonos`;
+    : formatSignedSemitones(finalOffset);
 
   // Veredicto vocal: usa la melodía real si está disponible,
   // o el rango estimado desde los acordes como respaldo.
   const fallbackMelody: SongMelodyData = (() => {
-    const baseOctave = vocalRange.lowerOctave;
+    const baseOctave = Math.floor(vocalRange.minMidi / 12);
     const tonicAbs = baseOctave * 12 + originalKey;
     return {
       originalKey,
-      low: tonicAbs - estimatedMelodicDrop,
-      high: tonicAbs + estimatedMelodicRise,
+      melodyMinMidi: tonicAbs - estimatedMelodicDrop,
+      melodyMaxMidi: tonicAbs + estimatedMelodicRise,
+      tessituraCenterMidi: tonicAbs,
+      highIntensity: 'medium',
     };
   })();
 
   const verdict: VocalVerdict | null = melodyLoaded
     ? analyzeVocalFit(melodyData ?? fallbackMelody, finalOffset, vocalRange)
+    : null;
+
+  /** Colores del veredicto actual (o neutro mientras carga la melodía) */
+  const theme = verdict ? VERDICT_THEMES[verdict.status] : null;
+
+  const melodyForDisplay = melodyData ?? fallbackMelody;
+
+  /** Datos originales de la melodía (los que se editan en el editor) */
+  const melodyOriginalLabel = `${formatMidiNote(
+    melodyForDisplay.melodyMinMidi,
+  )} — ${formatMidiNote(melodyForDisplay.melodyMaxMidi)}`;
+  const melodyOriginalCenterLabel = formatMidiNote(
+    getMelodyCenter(melodyForDisplay),
+  );
+
+  /** Rango melódico ya transportado, que es el que se cantará */
+  const melodyTransposedLabel = `${formatMidiNote(
+    melodyForDisplay.melodyMinMidi + finalOffset,
+  )} — ${formatMidiNote(melodyForDisplay.melodyMaxMidi + finalOffset)}`;
+  const melodyTransposedCenterLabel = formatMidiNote(
+    getMelodyCenter(melodyForDisplay) + finalOffset,
+  );
+
+  const melodySummary = melodyData
+    ? `${formatMidiNote(melodyData.melodyMinMidi)} — ${formatMidiNote(
+        melodyData.melodyMaxMidi,
+      )} · centro ${formatMidiNote(getMelodyCenter(melodyData))}`
     : null;
 
   const handleApply = async () => {
@@ -1149,191 +1235,258 @@ const VocalRecomModal: React.FC<{
         <View style={{width: 40}} />
       </View>
 
-      <ScrollView contentContainerStyle={styles.modalScrollContent}>
-        {/* Card rango vocal */}
-        <View style={styles.vocalInfoCard}>
-          <Text style={styles.vocalInfoIcon}>🎤</Text>
-          <Text style={styles.vocalInfoLabel}>Tu rango vocal</Text>
-          <Text style={styles.vocalInfoValue}>{rangeText}</Text>
-          <Text style={styles.vocalInfoGender}>
-            {vocalRange.gender === 'hombre' ? '♂ Hombre' : '♀ Mujer'}
-          </Text>
-        </View>
-
+      <ScrollView
+        contentContainerStyle={styles.modalScrollContent}
+        showsVerticalScrollIndicator={false}>
         {/* Veredicto vocal */}
-        {verdict && (
-          <View
-            style={[
-              styles.vocalVerdictCard,
-              verdict.status === 'optimal' && styles.vocalVerdictCardOptimal,
-              verdict.status === 'aceptable' && styles.vocalVerdictCardAceptable,
-              verdict.status === 'dificil' && styles.vocalVerdictCardDificil,
-              verdict.status === 'fuera' && styles.vocalVerdictCardFuera,
-            ]}>
-            <View style={styles.vocalVerdictHeader}>
-              <Text style={styles.vocalVerdictLabel}>
-                Veredicto vocal {melodyData ? '' : '(estimado)'}
-              </Text>
-              <Text style={styles.vocalVerdictScore}>{verdict.score}%</Text>
+        <View
+          style={[
+            styles.verdictCard,
+            theme && {
+              backgroundColor: theme.cardBackground,
+              borderColor: theme.cardBorder,
+            },
+          ]}>
+          <View style={styles.verdictTopRow}>
+            <Text style={styles.verdictLabel}>
+              Veredicto vocal{melodyData ? '' : ' (estimado)'}
+            </Text>
+            {verdict && theme && (
+              <View style={[styles.verdictScoreBadge, {backgroundColor: theme.color}]}>
+                <Text style={[styles.verdictScoreBadgeText, {color: theme.glyphColor}]}>
+                  {verdict.score}%
+                </Text>
+              </View>
+            )}
+          </View>
+
+          {verdict && theme && (
+            <View style={styles.verdictMainRow}>
+              <View style={[styles.verdictIconCircle, {backgroundColor: theme.color}]}>
+                <Text style={[styles.verdictIconGlyph, {color: theme.glyphColor}]}>
+                  {theme.glyph}
+                </Text>
+              </View>
+              <View style={styles.verdictTextBlock}>
+                <Text style={styles.verdictStatus}>{theme.title}</Text>
+                <Text style={styles.verdictReason}>{verdict.reason}</Text>
+              </View>
             </View>
-            <Text style={styles.vocalVerdictStatus}>
-              {verdict.status === 'optimal'
-                ? '✅ Óptimo'
-                : verdict.status === 'aceptable'
-                  ? '🟡 Aceptable'
-                  : verdict.status === 'dificil'
-                    ? '🟠 Difícil'
-                    : '🔴 Fuera de rango'}
-            </Text>
-            <Text style={styles.vocalVerdictReason}>{verdict.reason}</Text>
-          </View>
-        )}
+          )}
 
-        {/* Botón editor de melodía */}
-        <TouchableOpacity
-          style={styles.vocalMelodyButton}
-          activeOpacity={0.7}
-          onPress={() => setShowMelodyEditor(true)}>
-          <Text style={styles.vocalMelodyButtonIcon}>✎</Text>
-          <View style={styles.vocalMelodyButtonTextContainer}>
-            <Text style={styles.vocalMelodyButtonTitle}>Datos de melodía</Text>
-            <Text style={styles.vocalMelodyButtonSubtitle}>
-              {melodyData
-                ? `${ESCALA[melodyData.low % 12]}${Math.floor(melodyData.low / 12)} → ${ESCALA[melodyData.high % 12]}${Math.floor(melodyData.high / 12)}`
-                : 'Sin datos — añade el rango melódico para un veredicto más preciso'}
-            </Text>
+          <View style={styles.verdictRangesRow}>
+            <View style={styles.verdictRangeBlock}>
+              <Text style={styles.verdictRangeLabel}>
+                Tu rango · {vocalRange.gender}
+              </Text>
+              <Text style={styles.verdictRangeValue}>{rangeLabel}</Text>
+            </View>
+            <TouchableOpacity
+              style={styles.verdictRangeBlockRight}
+              activeOpacity={0.7}
+              onPress={() => setShowMelodyEditor(true)}
+              accessibilityRole="button"
+              accessibilityLabel="Editar datos de melodía">
+              <Text style={styles.verdictRangeLabel}>Melodía original</Text>
+              <Text style={styles.verdictRangeValueMelody}>{melodyOriginalLabel}</Text>
+              <Text style={styles.verdictRangeCenter}>
+                Centro {melodyOriginalCenterLabel}
+              </Text>
+            </TouchableOpacity>
           </View>
-        </TouchableOpacity>
-
-        {/* Selector de Familia Melódica */}
-        <View style={styles.vocalFamilyContainer}>
-          <Text style={styles.vocalFamilyTitle}>🎵 Familia melódica</Text>
-          <Text style={styles.vocalFamilyHint}>
-            Selecciona la familia que mejor describe este canto
-          </Text>
-          <ScrollView horizontal showsHorizontalScrollIndicator={false}>
-            {MELODIC_FAMILIES.map(family => (
-                <TouchableOpacity
-                  key={family.id}
-                  style={[
-                    styles.vocalFamilyChip,
-                    selectedFamily === family.id && styles.vocalFamilyChipActive,
-                  ]}
-                  onPress={() => setSelectedFamily(
-                    selectedFamily === family.id ? null : family.id,
-                  )}>
-                  <Text style={styles.vocalFamilyChipIcon}>{family.icon}</Text>
-                  <Text style={[
-                    styles.vocalFamilyChipName,
-                    selectedFamily === family.id && styles.vocalFamilyChipNameActive,
-                  ]}>
-                    {family.name}
-                  </Text>
-                  <Text style={styles.vocalFamilyChipOffset}>
-                    {family.adjustment > 0 ? '+' : ''}{family.adjustment} sem
-                  </Text>
-                </TouchableOpacity>
-              ))}
-          </ScrollView>
         </View>
 
-        {/* Indicador de offset guardado */}
-        {loaded && savedOffset !== null && (
-          <View style={styles.vocalSavedBadge}>
-            <Text style={styles.vocalSavedBadgeText}>
-              Offset guardado: {savedOffset > 0 ? '+' : ''}{savedOffset} sem
+        {/* Tonalidades y transporte */}
+        <View style={styles.tonalityCard}>
+          <View style={styles.tonalityRow}>
+            <Text style={styles.tonalityLabel}>Tonalidad original</Text>
+            <Text style={styles.tonalityValue}>{originalKeyName}</Text>
+          </View>
+          <View style={styles.tonalityDivider} />
+          <View style={styles.tonalityRow}>
+            <Text style={styles.tonalityLabel}>Tonalidad recomendada</Text>
+            <Text style={[styles.tonalityValue, styles.tonalityValueAccent]}>
+              {recommendedKeyName}
             </Text>
-            <TouchableOpacity onPress={handleRemoveSavedOffset}>
-              <Text style={styles.vocalSavedBadgeClose}>✕</Text>
-            </TouchableOpacity>
           </View>
-        )}
-
-        {/* Badge de familia seleccionada */}
-        {selectedFamily && (
-          <View style={styles.vocalFamilyBadge}>
-            <Text style={styles.vocalFamilyBadgeText}>
-              {MELODIC_FAMILIES.find(f => f.id === selectedFamily)?.icon}{' '}
-              {MELODIC_FAMILIES.find(f => f.id === selectedFamily)?.name}
-              {' '}— {familyOffset !== null ? (familyOffset > 0 ? '+' : '') + familyOffset : 0} sem
-            </Text>
-            <TouchableOpacity onPress={() => setSelectedFamily(null)}>
-              <Text style={styles.vocalFamilyBadgeClose}>✕</Text>
-            </TouchableOpacity>
-          </View>
-        )}
-
-        {/* Tonalidades */}
-        <View style={styles.vocalDetailCard}>
-          <View style={styles.vocalDetailRow}>
-            <Text style={styles.vocalDetailLabel}>Tonalidad original</Text>
-            <Text style={styles.vocalDetailValue}>{originalKeyName}</Text>
-          </View>
-          <View style={styles.vocalDetailSeparator} />
-          <View style={styles.vocalDetailRow}>
-            <Text style={styles.vocalDetailLabel}>Tonalidad recomendada</Text>
-            <Text style={[styles.vocalDetailValue, {color: COLORS.accent}]}>{recommendedKeyName}</Text>
-          </View>
-          <View style={styles.vocalDetailSeparator} />
-          <View style={styles.vocalDetailRow}>
-            <Text style={styles.vocalDetailLabel}>Transporte</Text>
-            <Text style={[styles.vocalDetailValue, finalOffset !== 0 && {color: COLORS.accent}]}>
+          <View style={styles.tonalityDivider} />
+          <View style={styles.tonalityRow}>
+            <Text style={styles.tonalityLabel}>Transporte</Text>
+            <Text
+              style={[
+                styles.tonalityValue,
+                finalOffset !== 0 && styles.tonalityValueAccent,
+              ]}>
               {offsetText}
             </Text>
           </View>
-        </View>
-
-        {/* Ajuste fino ±1 */}
-        <View style={styles.vocalAdjustContainer}>
-          <TouchableOpacity
-            style={styles.vocalAdjustButton}
-            onPress={() => setAdjustment(prev => Math.max(prev - 1, -6))}
-            accessibilityLabel="Bajar un semitono">
-            <Text style={styles.vocalAdjustButtonText}>−</Text>
-          </TouchableOpacity>
-          <View style={styles.vocalAdjustValueContainer}>
-            <Text style={styles.vocalAdjustValue}>
-              {finalOffset === 0 ? 'Original' : `${finalOffset > 0 ? '+' : ''}${finalOffset}`}
-            </Text>
-            <Text style={styles.vocalAdjustUnit}>semitonos</Text>
+          <View style={styles.tonalityDivider} />
+          <View style={styles.tonalityRow}>
+            <Text style={styles.tonalityLabel}>Melodía transportada</Text>
+            <View style={styles.tonalityValueBlock}>
+              <Text
+                style={[
+                  styles.tonalityValue,
+                  finalOffset !== 0 && styles.tonalityValueAccent,
+                ]}>
+                {melodyTransposedLabel}
+              </Text>
+              <Text style={styles.tonalitySubValue}>
+                Centro {melodyTransposedCenterLabel}
+              </Text>
+            </View>
           </View>
-          <TouchableOpacity
-            style={styles.vocalAdjustButton}
-            onPress={() => setAdjustment(prev => Math.min(prev + 1, 6))}
-            accessibilityLabel="Subir un semitono">
-            <Text style={styles.vocalAdjustButtonText}>+</Text>
-          </TouchableOpacity>
+          <View style={styles.tonalityDivider} />
+
+          <View style={styles.tonalityAdjustRow}>
+            <TouchableOpacity
+              style={styles.adjustButton}
+              onPress={() => setAdjustment(prev => Math.max(prev - 1, -6))}
+              accessibilityRole="button"
+              accessibilityLabel="Bajar un semitono">
+              <Text style={styles.adjustButtonText}>−</Text>
+            </TouchableOpacity>
+            <View style={styles.adjustCenter}>
+              <Text style={styles.adjustValue}>
+                {finalOffset === 0 ? '0' : `${finalOffset > 0 ? '+' : ''}${finalOffset}`}
+              </Text>
+              <Text style={styles.adjustUnit}>{semitoneWord(finalOffset)}</Text>
+            </View>
+            <TouchableOpacity
+              style={styles.adjustButton}
+              onPress={() => setAdjustment(prev => Math.min(prev + 1, 6))}
+              accessibilityRole="button"
+              accessibilityLabel="Subir un semitono">
+              <Text style={styles.adjustButtonText}>+</Text>
+            </TouchableOpacity>
+          </View>
         </View>
 
         {/* Acordes resultantes */}
-        <Text style={styles.modalSectionTitle}>Acordes resultantes</Text>
-        <View style={styles.vocalChordsPreview}>
+        <Text style={styles.chordsLabel}>Acordes resultantes</Text>
+        <View style={styles.chordsRow}>
           {transposedChords.map((chord, i) => (
-            <View key={i} style={styles.vocalChordChip}>
-              <Text style={styles.vocalChordChipText}>{chord}</Text>
+            <View key={i} style={styles.chordChip}>
+              <Text style={styles.chordChipText}>{chord}</Text>
             </View>
           ))}
         </View>
 
         {/* Botón aplicar */}
         <TouchableOpacity
-          style={styles.vocalApplyButton}
-          activeOpacity={0.7}
+          style={styles.applyButton}
+          activeOpacity={0.85}
           onPress={handleApply}>
-          <Text style={styles.vocalApplyButtonText}>Aplicar transporte</Text>
+          <Text style={styles.applyButtonText}>Aplicar transporte</Text>
         </TouchableOpacity>
 
-        <Text style={styles.modalHint}>
-          {selectedFamily
-            ? (() => {
-                const f = MELODIC_FAMILIES.find(fam => fam.id === selectedFamily);
-                const adj = f?.adjustment ?? 0;
-                return `Familia "${f?.name}" aplicada (${adj > 0 ? '+' : ''}${adj} sem sobre recomendación) · Ajusta con +/− si es necesario`;
-              })()
-            : loaded && savedOffset !== null
-              ? 'Se cargó tu offset guardado para este canto · Ajusta con +/− si es necesario'
-              : 'Selecciona una familia o ajusta con +/− para encontrar tu tonalidad ideal'}
-        </Text>
+        {/* Ajustes avanzados (plegados por defecto) */}
+        <TouchableOpacity
+          style={styles.advancedToggle}
+          activeOpacity={0.7}
+          onPress={() => setShowAdvanced(prev => !prev)}
+          accessibilityRole="button"
+          accessibilityState={{expanded: showAdvanced}}>
+          <Text style={styles.advancedToggleText}>
+            {selectedFamily
+              ? `Ajustes avanzados · ${MELODIC_FAMILIES.find(f => f.id === selectedFamily)?.name ?? ''}`
+              : 'Ajustes avanzados'}
+          </Text>
+          <Text style={styles.advancedToggleChevron}>
+            {showAdvanced ? '▴' : '▾'}
+          </Text>
+        </TouchableOpacity>
+
+        {showAdvanced && (
+          <View>
+            {/* Indicador de offset guardado */}
+            {loaded && savedOffset !== null && (
+              <View style={styles.vocalSavedBadge}>
+                <Text style={styles.vocalSavedBadgeText}>
+                  Offset guardado: {formatSignedSemitones(savedOffset)}
+                </Text>
+                <TouchableOpacity onPress={handleRemoveSavedOffset}>
+                  <Text style={styles.vocalSavedBadgeClose}>✕</Text>
+                </TouchableOpacity>
+              </View>
+            )}
+
+            {/* Datos de melodía */}
+            <TouchableOpacity
+              style={styles.melodyRow}
+              activeOpacity={0.7}
+              onPress={() => setShowMelodyEditor(true)}>
+              <Text style={styles.melodyRowIcon}>✎</Text>
+              <View style={styles.melodyRowTextContainer}>
+                <Text style={styles.melodyRowTitle}>Datos de melodía</Text>
+                <Text style={styles.melodyRowSubtitle}>
+                  {melodySummary
+                    ? `${melodySummary} · Toca para editar`
+                    : 'Sin datos: añade el rango melódico para un veredicto más preciso'}
+                </Text>
+              </View>
+              <Text style={styles.melodyRowChevron}>›</Text>
+            </TouchableOpacity>
+
+            {/* Selector de Familia Melódica */}
+            <View style={styles.vocalFamilyContainer}>
+              <Text style={styles.vocalFamilyTitle}>Familia melódica</Text>
+              <Text style={styles.vocalFamilyHint}>
+                Selecciona la familia que mejor describe este canto
+              </Text>
+              <ScrollView horizontal showsHorizontalScrollIndicator={false}>
+                {MELODIC_FAMILIES.map(family => (
+                  <TouchableOpacity
+                    key={family.id}
+                    style={[
+                      styles.vocalFamilyChip,
+                      selectedFamily === family.id && styles.vocalFamilyChipActive,
+                    ]}
+                    onPress={() => setSelectedFamily(
+                      selectedFamily === family.id ? null : family.id,
+                    )}>
+                    <Text style={styles.vocalFamilyChipIcon}>{family.icon}</Text>
+                    <Text style={[
+                      styles.vocalFamilyChipName,
+                      selectedFamily === family.id && styles.vocalFamilyChipNameActive,
+                    ]}>
+                      {family.name}
+                    </Text>
+                    <Text style={styles.vocalFamilyChipOffset}>
+                      {formatSignedSemitones(family.adjustment)}
+                    </Text>
+                  </TouchableOpacity>
+                ))}
+              </ScrollView>
+            </View>
+
+            {/* Badge de familia seleccionada */}
+            {selectedFamily && (
+              <View style={styles.vocalFamilyBadge}>
+                <Text style={styles.vocalFamilyBadgeText}>
+                  {MELODIC_FAMILIES.find(f => f.id === selectedFamily)?.icon}{' '}
+                  {MELODIC_FAMILIES.find(f => f.id === selectedFamily)?.name}
+                  {' '}— {formatSignedSemitones(familyOffset ?? 0)}
+                </Text>
+                <TouchableOpacity onPress={() => setSelectedFamily(null)}>
+                  <Text style={styles.vocalFamilyBadgeClose}>✕</Text>
+                </TouchableOpacity>
+              </View>
+            )}
+
+            <Text style={styles.modalHint}>
+              {selectedFamily
+                ? (() => {
+                    const f = MELODIC_FAMILIES.find(fam => fam.id === selectedFamily);
+                    const adj = f?.adjustment ?? 0;
+                    return `Familia "${f?.name}" aplicada (${formatSignedSemitones(adj)} sobre la recomendación) · Ajusta con +/− si es necesario`;
+                  })()
+                : loaded && savedOffset !== null
+                  ? 'Se cargó tu offset guardado para este canto · Ajusta con +/− si es necesario'
+                  : 'Selecciona una familia o ajusta con +/− para encontrar tu tonalidad ideal'}
+            </Text>
+          </View>
+        )}
       </ScrollView>
 
       <MelodyEditorModal
@@ -2312,150 +2465,136 @@ const styles = StyleSheet.create({
     lineHeight: 22,
   },
   // ─── Estilos específicos del modal Vocal ───
-  vocalInfoCard: {
-    backgroundColor: COLORS.surface,
-    borderRadius: 14,
-    padding: 24,
-    alignItems: 'center',
-    marginBottom: 16,
-    borderWidth: 1,
-    borderColor: COLORS.border,
-  },
-  vocalInfoIcon: {
-    fontSize: 32,
-    marginBottom: 10,
-  },
-  vocalInfoLabel: {
-    color: COLORS.textSecondary,
-    fontSize: 12,
-    fontWeight: '600',
-    textTransform: 'uppercase',
-    letterSpacing: 1,
-    marginBottom: 4,
-  },
-  vocalInfoValue: {
-    color: COLORS.accent,
-    fontSize: 22,
-    fontWeight: '700',
-  },
-  vocalInfoGender: {
-    color: COLORS.textSecondary,
-    fontSize: 13,
-    marginTop: 6,
-    opacity: 0.7,
-  },
-  vocalVerdictCard: {
+  // Card del veredicto (color dinámico según optimal / aceptable / dificil / fuera)
+  verdictCard: {
     borderRadius: 14,
     padding: 16,
     marginBottom: 16,
     borderWidth: 1,
   },
-  vocalVerdictCardOptimal: {
-    backgroundColor: COLORS.accentDark,
-    borderColor: COLORS.accent,
+  verdictTopRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    marginBottom: 14,
   },
-  vocalVerdictCardAceptable: {
-    backgroundColor: COLORS.warningDark,
-    borderColor: COLORS.warning,
+  verdictLabel: {
+    color: '#8CA396',
+    fontSize: 10,
+    fontWeight: '600',
+    letterSpacing: 0.8,
+    textTransform: 'uppercase',
+    flex: 1,
   },
-  vocalVerdictCardDificil: {
-    backgroundColor: COLORS.warningDark,
-    borderColor: COLORS.warning,
+  verdictScoreBadge: {
+    borderRadius: 11,
+    paddingHorizontal: 10,
+    paddingVertical: 3,
+    marginLeft: 8,
   },
-  vocalVerdictCardFuera: {
-    backgroundColor: COLORS.errorDark,
-    borderColor: COLORS.error,
+  verdictScoreBadgeText: {
+    fontSize: 11,
+    fontWeight: '700',
   },
-  vocalVerdictHeader: {
+  verdictMainRow: {
+    flexDirection: 'row',
+    alignItems: 'flex-start',
+    marginBottom: 18,
+  },
+  verdictIconCircle: {
+    width: 44,
+    height: 44,
+    borderRadius: 22,
+    alignItems: 'center',
+    justifyContent: 'center',
+    marginRight: 12,
+  },
+  verdictIconGlyph: {
+    fontSize: 20,
+    fontWeight: '700',
+  },
+  verdictTextBlock: {
+    flex: 1,
+  },
+  verdictStatus: {
+    color: COLORS.text,
+    fontSize: 17,
+    fontWeight: '700',
+    marginBottom: 3,
+  },
+  verdictReason: {
+    color: COLORS.textSecondary,
+    fontSize: 12,
+    lineHeight: 17,
+  },
+  verdictRangesRow: {
     flexDirection: 'row',
     justifyContent: 'space-between',
-    alignItems: 'center',
-    marginBottom: 8,
   },
-  vocalVerdictLabel: {
-    color: COLORS.textSecondary,
+  verdictRangeBlock: {
+    flex: 1,
+  },
+  verdictRangeBlockRight: {
+    alignItems: 'flex-end',
+    flexShrink: 0,
+    paddingLeft: 12,
+  },
+  verdictRangeLabel: {
+    color: '#8CA396',
+    fontSize: 10,
+    fontWeight: '600',
+    letterSpacing: 0.7,
+    textTransform: 'uppercase',
+    marginBottom: 5,
+  },
+  verdictRangeValue: {
+    color: COLORS.accent,
+    fontSize: 18,
+    fontWeight: '700',
+  },
+  verdictRangeValueMelody: {
+    color: COLORS.text,
+    fontSize: 18,
+    fontWeight: '700',
+  },
+  verdictRangeCenter: {
+    color: '#8CA396',
     fontSize: 12,
     fontWeight: '600',
-    textTransform: 'uppercase',
-    letterSpacing: 1,
+    marginTop: 3,
   },
-  vocalVerdictScore: {
-    color: COLORS.text,
-    fontSize: 18,
-    fontWeight: '700',
-  },
-  vocalVerdictStatus: {
-    color: COLORS.text,
-    fontSize: 18,
-    fontWeight: '700',
-    marginBottom: 4,
-  },
-  vocalVerdictReason: {
-    color: COLORS.textSecondary,
-    fontSize: 13,
-    lineHeight: 18,
-  },
-  vocalMelodyButton: {
+  melodyRow: {
     flexDirection: 'row',
     alignItems: 'center',
     backgroundColor: COLORS.surface,
-    borderRadius: 14,
-    padding: 16,
-    marginBottom: 16,
-    borderWidth: 1,
-    borderColor: COLORS.border,
+    borderRadius: 12,
+    padding: 14,
+    marginBottom: 12,
   },
-  vocalMelodyButtonIcon: {
-    fontSize: 22,
+  melodyRowIcon: {
+    fontSize: 18,
     color: COLORS.accent,
     marginRight: 12,
   },
-  vocalMelodyButtonTextContainer: {
+  melodyRowTextContainer: {
     flex: 1,
   },
-  vocalMelodyButtonTitle: {
+  melodyRowTitle: {
     color: COLORS.text,
-    fontSize: 15,
+    fontSize: 14,
     fontWeight: '700',
     marginBottom: 2,
   },
-  vocalMelodyButtonSubtitle: {
+  melodyRowSubtitle: {
     color: COLORS.textSecondary,
     fontSize: 12,
+    lineHeight: 17,
   },
-  vocalDetailCard: {
-    backgroundColor: COLORS.surface,
-    borderRadius: 14,
-    paddingVertical: 6,
-    paddingHorizontal: 18,
-    marginBottom: 20,
-    borderWidth: 1,
-    borderColor: COLORS.border,
-  },
-  vocalDetailRow: {
-    flexDirection: 'row',
-    justifyContent: 'space-between',
-    alignItems: 'center',
-    paddingVertical: 14,
-  },
-  vocalDetailLabel: {
+  melodyRowChevron: {
     color: COLORS.textSecondary,
-    fontSize: 14,
-  },
-  vocalDetailValue: {
-    color: COLORS.text,
-    fontSize: 15,
-    fontWeight: '700',
-  },
-  vocalDetailDivider: {
-    height: 1,
-    backgroundColor: COLORS.border,
-  },
-  vocalChordsWrap: {
-    flexDirection: 'row',
-    flexWrap: 'wrap',
-    gap: 6,
-    marginTop: 10,
+    fontSize: 22,
+    fontWeight: '300',
+    marginLeft: 8,
   },
   vocalOptionCard: {
     backgroundColor: COLORS.surface,
@@ -2504,92 +2643,144 @@ const styles = StyleSheet.create({
     fontSize: 12,
     fontWeight: '600',
   },
-  vocalDetailSeparator: {
-    height: 1,
-    backgroundColor: COLORS.border,
-  },
-  vocalAdjustContainer: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    justifyContent: 'center',
+  tonalityCard: {
     backgroundColor: COLORS.surface,
     borderRadius: 14,
-    paddingVertical: 16,
-    paddingHorizontal: 20,
+    paddingHorizontal: 16,
     marginBottom: 20,
-    borderWidth: 1,
-    borderColor: COLORS.border,
-    gap: 20,
   },
-  vocalAdjustButton: {
-    width: 44,
-    height: 44,
-    borderRadius: 22,
-    backgroundColor: COLORS.background,
+  tonalityRow: {
+    flexDirection: 'row',
+    justifyContent: 'space-between',
     alignItems: 'center',
-    justifyContent: 'center',
-    borderWidth: 1,
-    borderColor: COLORS.border,
+    paddingVertical: 15,
   },
-  vocalAdjustButtonText: {
-    color: COLORS.text,
-    fontSize: 22,
-    fontWeight: '700',
-  },
-  vocalAdjustValueContainer: {
-    alignItems: 'center',
-    minWidth: 80,
-  },
-  vocalAdjustValue: {
-    color: COLORS.accent,
-    fontSize: 20,
-    fontWeight: '700',
-  },
-  vocalAdjustUnit: {
+  tonalityLabel: {
     color: COLORS.textSecondary,
-    fontSize: 11,
+    fontSize: 13,
+  },
+  tonalityValueBlock: {
+    alignItems: 'flex-end',
+  },
+  tonalityValue: {
+    color: COLORS.text,
+    fontSize: 14,
+    fontWeight: '700',
+  },
+  tonalityValueAccent: {
+    color: COLORS.accent,
+  },
+  tonalitySubValue: {
+    color: '#8CA396',
+    fontSize: 12,
+    fontWeight: '600',
     marginTop: 2,
   },
-  vocalChordsPreview: {
+  tonalityDivider: {
+    height: 1,
+    backgroundColor: '#2A2A2A',
+  },
+  tonalityAdjustRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    paddingVertical: 16,
+    paddingHorizontal: 6,
+  },
+  adjustButton: {
+    width: 46,
+    height: 46,
+    borderRadius: 23,
+    backgroundColor: '#161616',
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  adjustButtonText: {
+    color: COLORS.text,
+    fontSize: 20,
+    fontWeight: '400',
+    marginTop: -2,
+  },
+  adjustCenter: {
+    alignItems: 'center',
+  },
+  adjustValue: {
+    color: COLORS.accent,
+    fontSize: 24,
+    fontWeight: '700',
+  },
+  adjustUnit: {
+    color: COLORS.textSecondary,
+    fontSize: 10,
+    marginTop: 1,
+  },
+  chordsLabel: {
+    color: COLORS.textSecondary,
+    fontSize: 11,
+    fontWeight: '600',
+    letterSpacing: 0.8,
+    textTransform: 'uppercase',
+    marginBottom: 10,
+  },
+  chordsRow: {
     flexDirection: 'row',
     flexWrap: 'wrap',
     gap: 8,
-    marginBottom: 20,
+    marginBottom: 24,
   },
-  vocalChordChip: {
-    backgroundColor: COLORS.surface,
-    borderRadius: 8,
+  chordChip: {
+    backgroundColor: COLORS.background,
+    borderRadius: 9,
     paddingVertical: 8,
     paddingHorizontal: 14,
     borderWidth: 1,
-    borderColor: COLORS.border,
+    borderColor: '#2C4A38',
   },
-  vocalChordChipText: {
+  chordChipText: {
     color: COLORS.accent,
-    fontSize: 14,
+    fontSize: 13,
     fontWeight: '600',
   },
-  vocalApplyButton: {
+  applyButton: {
     backgroundColor: COLORS.accent,
-    borderRadius: 12,
-    paddingVertical: 14,
+    borderRadius: 24,
+    height: 48,
     alignItems: 'center',
-    marginBottom: 16,
+    justifyContent: 'center',
   },
-  vocalApplyButtonText: {
-    color: COLORS.background,
-    fontSize: 16,
+  applyButtonText: {
+    color: '#06270F',
+    fontSize: 15,
     fontWeight: '700',
   },
+  advancedToggle: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'center',
+    paddingVertical: 14,
+    marginTop: 6,
+  },
+  advancedToggleText: {
+    color: COLORS.textSecondary,
+    fontSize: 12,
+    fontWeight: '600',
+  },
+  advancedToggleChevron: {
+    color: COLORS.textSecondary,
+    fontSize: 11,
+    marginLeft: 6,
+  },
   vocalSavedBadge: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
     backgroundColor: COLORS.accentDark,
     borderRadius: 10,
     paddingVertical: 8,
     paddingHorizontal: 14,
-    marginBottom: 16,
+    marginBottom: 12,
     borderWidth: 1,
     borderColor: COLORS.accent,
-    alignItems: 'center',
   },
   vocalSavedBadgeText: {
     color: COLORS.accent,

@@ -19,13 +19,37 @@ import {
 } from 'react-native';
 import {COLORS, SPACING} from '../constants/theme';
 import {ESCALA} from '../utils/chordTransposer';
-import {SongMelodyData} from '../utils/melodyTypes';
+import {SongMelodyData, HighIntensity} from '../utils/melodyTypes';
 import {saveMelodyOverride, removeMelodyOverride} from '../utils/melodyStorage';
 import {suggestFamilyByRange} from '../utils/melodyAnalyzer';
+import {getMelodyCenter, normalizeHighIntensity} from '../utils/melodyUtils';
+import {formatMidiNote} from '../utils/vocalUtils';
 
 const NOTE_OPTIONS = ESCALA.map((name, index) => ({name, index}));
 const OCTAVE_OPTIONS = [2, 3, 4, 5, 6];
 const KEY_OPTIONS = ESCALA.map((name, index) => ({name, index}));
+
+const INTENSITY_OPTIONS: {
+  id: HighIntensity;
+  label: string;
+  hint: string;
+}[] = [
+  {
+    id: 'low',
+    label: 'Baja',
+    hint: 'El agudo es breve; el canto descansa en zona media',
+  },
+  {
+    id: 'medium',
+    label: 'Media',
+    hint: 'Distribución equilibrada entre zona media y aguda',
+  },
+  {
+    id: 'high',
+    label: 'Alta',
+    hint: 'Se mantiene mucho tiempo o con fuerza cerca del agudo',
+  },
+];
 
 interface NoteField {
   note: number;
@@ -54,9 +78,12 @@ const MelodyEditorModal: React.FC<Props> = ({
   onSaved,
 }) => {
   const [low, setLow] = useState<NoteField>({note: 9, octave: 3});
+  const [center, setCenter] = useState<NoteField>({note: 0, octave: 4});
   const [high, setHigh] = useState<NoteField>({note: 7, octave: 4});
   const [key, setKey] = useState(originalKey);
+  const [highIntensity, setHighIntensity] = useState<HighIntensity>('medium');
   const [showLowPicker, setShowLowPicker] = useState(false);
+  const [showCenterPicker, setShowCenterPicker] = useState(false);
   const [showHighPicker, setShowHighPicker] = useState(false);
   const [showKeyPicker, setShowKeyPicker] = useState(false);
   const [hasOverride, setHasOverride] = useState(false);
@@ -64,17 +91,32 @@ const MelodyEditorModal: React.FC<Props> = ({
   useEffect(() => {
     if (!visible) return;
     if (initial) {
-      setLow({note: initial.low % 12, octave: Math.floor(initial.low / 12)});
-      setHigh({note: initial.high % 12, octave: Math.floor(initial.high / 12)});
+      setLow({
+        note: initial.melodyMinMidi % 12,
+        octave: Math.floor(initial.melodyMinMidi / 12),
+      });
+      setHigh({
+        note: initial.melodyMaxMidi % 12,
+        octave: Math.floor(initial.melodyMaxMidi / 12),
+      });
+      const centerMidi = getMelodyCenter(initial);
+      setCenter({note: centerMidi % 12, octave: Math.floor(centerMidi / 12)});
       setKey(initial.originalKey);
+      setHighIntensity(normalizeHighIntensity(initial.highIntensity));
       setHasOverride(true);
     } else {
+      const lowMidi = toMidi(originalKey, 3);
+      const highMidi = toMidi((originalKey + 7) % 12, 4);
+      const centerMidi = Math.round((lowMidi + highMidi) / 2);
       setLow({note: originalKey, octave: 3});
       setHigh({note: (originalKey + 7) % 12, octave: 4});
+      setCenter({note: centerMidi % 12, octave: Math.floor(centerMidi / 12)});
       setKey(originalKey);
+      setHighIntensity('medium');
       setHasOverride(false);
     }
     setShowLowPicker(false);
+    setShowCenterPicker(false);
     setShowHighPicker(false);
     setShowKeyPicker(false);
   }, [visible, initial, originalKey]);
@@ -84,12 +126,23 @@ const MelodyEditorModal: React.FC<Props> = ({
     const highMidi = toMidi(high.note, high.octave);
     const sortedLow = Math.min(lowMidi, highMidi);
     const sortedHigh = Math.max(lowMidi, highMidi);
+    const centerMidi = Math.min(
+      sortedHigh,
+      Math.max(sortedLow, toMidi(center.note, center.octave)),
+    );
     const data: SongMelodyData = {
       originalKey: key,
-      low: sortedLow,
-      high: sortedHigh,
-      tessitura: Math.round((sortedLow + sortedHigh) / 2),
-      familyId: suggestFamilyByRange({originalKey: key, low: sortedLow, high: sortedHigh}),
+      melodyMinMidi: sortedLow,
+      melodyMaxMidi: sortedHigh,
+      tessituraCenterMidi: centerMidi,
+      highIntensity,
+      familyId: suggestFamilyByRange({
+        originalKey: key,
+        melodyMinMidi: sortedLow,
+        melodyMaxMidi: sortedHigh,
+        tessituraCenterMidi: centerMidi,
+        highIntensity,
+      }),
       comment: 'Editado manualmente desde la app',
     };
     await saveMelodyOverride(cantoName, data);
@@ -107,7 +160,33 @@ const MelodyEditorModal: React.FC<Props> = ({
   const highMidi = toMidi(high.note, high.octave);
   const effectiveLow = Math.min(lowMidi, highMidi);
   const effectiveHigh = Math.max(lowMidi, highMidi);
-  const rangeText = `${ESCALA[effectiveLow % 12]}${Math.floor(effectiveLow / 12)} → ${ESCALA[effectiveHigh % 12]}${Math.floor(effectiveHigh / 12)}`;
+  const effectiveCenter = Math.min(
+    effectiveHigh,
+    Math.max(effectiveLow, toMidi(center.note, center.octave)),
+  );
+  const rangeText = `${formatMidiNote(effectiveLow)} → ${formatMidiNote(effectiveHigh)}`;
+
+  // Al mover un extremo, mantiene la nota central dentro del nuevo rango.
+  const clampCenterTo = (lo: number, hi: number) => {
+    const min = Math.min(lo, hi);
+    const max = Math.max(lo, hi);
+    const current = toMidi(center.note, center.octave);
+    if (current < min) {
+      setCenter({note: min % 12, octave: Math.floor(min / 12)});
+    } else if (current > max) {
+      setCenter({note: max % 12, octave: Math.floor(max / 12)});
+    }
+  };
+
+  const updateLow = (next: NoteField) => {
+    setLow(next);
+    clampCenterTo(toMidi(next.note, next.octave), highMidi);
+  };
+
+  const updateHigh = (next: NoteField) => {
+    setHigh(next);
+    clampCenterTo(lowMidi, toMidi(next.note, next.octave));
+  };
 
   return (
     <Modal visible={visible} transparent animationType="slide" onRequestClose={onClose}>
@@ -129,6 +208,9 @@ const MelodyEditorModal: React.FC<Props> = ({
             <View style={styles.rangeDisplay}>
               <Text style={styles.rangeLabel}>Rango melódico</Text>
               <Text style={styles.rangeValue}>{rangeText}</Text>
+              <Text style={styles.rangeCenter}>
+                Centro: {formatMidiNote(effectiveCenter)}
+              </Text>
               <Text style={styles.rangeHint}>
                 Nota más grave y más aguda que se canta en este canto
               </Text>
@@ -140,10 +222,11 @@ const MelodyEditorModal: React.FC<Props> = ({
               style={styles.noteSelector}
               onPress={() => {
                 setShowLowPicker(!showLowPicker);
+                setShowCenterPicker(false);
                 setShowHighPicker(false);
                 setShowKeyPicker(false);
               }}>
-              <Text style={styles.noteSelectorText}>{ESCALA[low.note]}{low.octave}</Text>
+              <Text style={styles.noteSelectorText}>{formatMidiNote(toMidi(low.note, low.octave))}</Text>
               <Text style={styles.noteSelectorArrow}>{showLowPicker ? '▴' : '▾'}</Text>
             </TouchableOpacity>
             {showLowPicker && (
@@ -155,7 +238,7 @@ const MelodyEditorModal: React.FC<Props> = ({
                       <TouchableOpacity
                         key={note.index}
                         style={[styles.pickerItem, low.note === note.index && styles.pickerItemActive]}
-                        onPress={() => setLow(prev => ({...prev, note: note.index}))}>
+                        onPress={() => updateLow({note: note.index, octave: low.octave})}>
                         <Text style={[styles.pickerItemText, low.note === note.index && styles.pickerItemTextActive]}>
                           {note.name}
                         </Text>
@@ -170,7 +253,7 @@ const MelodyEditorModal: React.FC<Props> = ({
                       <TouchableOpacity
                         key={oct}
                         style={[styles.pickerItem, low.octave === oct && styles.pickerItemActive]}
-                        onPress={() => setLow(prev => ({...prev, octave: oct}))}>
+                        onPress={() => updateLow({note: low.note, octave: oct})}>
                         <Text style={[styles.pickerItemText, low.octave === oct && styles.pickerItemTextActive]}>
                           {oct}
                         </Text>
@@ -181,6 +264,57 @@ const MelodyEditorModal: React.FC<Props> = ({
               </View>
             )}
 
+            {/* Nota central */}
+            <Text style={styles.sectionTitle}>Nota central (tesitura)</Text>
+            <TouchableOpacity
+              style={styles.noteSelector}
+              onPress={() => {
+                setShowCenterPicker(!showCenterPicker);
+                setShowLowPicker(false);
+                setShowHighPicker(false);
+                setShowKeyPicker(false);
+              }}>
+              <Text style={styles.noteSelectorText}>{formatMidiNote(toMidi(center.note, center.octave))}</Text>
+              <Text style={styles.noteSelectorArrow}>{showCenterPicker ? '▴' : '▾'}</Text>
+            </TouchableOpacity>
+            {showCenterPicker && (
+              <View style={styles.pickerContainer}>
+                <View style={styles.pickerRow}>
+                  <Text style={styles.pickerLabel}>Nota</Text>
+                  <ScrollView horizontal showsHorizontalScrollIndicator={false} style={styles.pickerScroll}>
+                    {NOTE_OPTIONS.map(note => (
+                      <TouchableOpacity
+                        key={note.index}
+                        style={[styles.pickerItem, center.note === note.index && styles.pickerItemActive]}
+                        onPress={() => setCenter(prev => ({...prev, note: note.index}))}>
+                        <Text style={[styles.pickerItemText, center.note === note.index && styles.pickerItemTextActive]}>
+                          {note.name}
+                        </Text>
+                      </TouchableOpacity>
+                    ))}
+                  </ScrollView>
+                </View>
+                <View style={styles.pickerRow}>
+                  <Text style={styles.pickerLabel}>Octava</Text>
+                  <View style={styles.pickerRowItems}>
+                    {OCTAVE_OPTIONS.map(oct => (
+                      <TouchableOpacity
+                        key={oct}
+                        style={[styles.pickerItem, center.octave === oct && styles.pickerItemActive]}
+                        onPress={() => setCenter(prev => ({...prev, octave: oct}))}>
+                        <Text style={[styles.pickerItemText, center.octave === oct && styles.pickerItemTextActive]}>
+                          {oct}
+                        </Text>
+                      </TouchableOpacity>
+                    ))}
+                  </View>
+                </View>
+              </View>
+            )}
+            <Text style={styles.sectionHint}>
+              La nota donde más se canta (no siempre es el punto medio)
+            </Text>
+
             {/* Nota aguda */}
             <Text style={styles.sectionTitle}>Nota más aguda</Text>
             <TouchableOpacity
@@ -188,9 +322,10 @@ const MelodyEditorModal: React.FC<Props> = ({
               onPress={() => {
                 setShowHighPicker(!showHighPicker);
                 setShowLowPicker(false);
+                setShowCenterPicker(false);
                 setShowKeyPicker(false);
               }}>
-              <Text style={styles.noteSelectorText}>{ESCALA[high.note]}{high.octave}</Text>
+              <Text style={styles.noteSelectorText}>{formatMidiNote(toMidi(high.note, high.octave))}</Text>
               <Text style={styles.noteSelectorArrow}>{showHighPicker ? '▴' : '▾'}</Text>
             </TouchableOpacity>
             {showHighPicker && (
@@ -202,7 +337,7 @@ const MelodyEditorModal: React.FC<Props> = ({
                       <TouchableOpacity
                         key={note.index}
                         style={[styles.pickerItem, high.note === note.index && styles.pickerItemActive]}
-                        onPress={() => setHigh(prev => ({...prev, note: note.index}))}>
+                        onPress={() => updateHigh({note: note.index, octave: high.octave})}>
                         <Text style={[styles.pickerItemText, high.note === note.index && styles.pickerItemTextActive]}>
                           {note.name}
                         </Text>
@@ -217,7 +352,7 @@ const MelodyEditorModal: React.FC<Props> = ({
                       <TouchableOpacity
                         key={oct}
                         style={[styles.pickerItem, high.octave === oct && styles.pickerItemActive]}
-                        onPress={() => setHigh(prev => ({...prev, octave: oct}))}>
+                        onPress={() => updateHigh({note: high.note, octave: oct})}>
                         <Text style={[styles.pickerItemText, high.octave === oct && styles.pickerItemTextActive]}>
                           {oct}
                         </Text>
@@ -235,6 +370,7 @@ const MelodyEditorModal: React.FC<Props> = ({
               onPress={() => {
                 setShowKeyPicker(!showKeyPicker);
                 setShowLowPicker(false);
+                setShowCenterPicker(false);
                 setShowHighPicker(false);
               }}>
               <Text style={styles.noteSelectorText}>{ESCALA[key]}</Text>
@@ -256,6 +392,37 @@ const MelodyEditorModal: React.FC<Props> = ({
                 </ScrollView>
               </View>
             )}
+
+            {/* Intensidad en zona aguda */}
+            <Text style={styles.sectionTitle}>Intensidad en zona aguda</Text>
+            <View style={styles.intensityRow}>
+              {INTENSITY_OPTIONS.map(option => {
+                const active = highIntensity === option.id;
+                return (
+                  <TouchableOpacity
+                    key={option.id}
+                    style={[
+                      styles.intensityChip,
+                      active && styles.intensityChipActive,
+                    ]}
+                    onPress={() => setHighIntensity(option.id)}
+                    accessibilityRole="button"
+                    accessibilityState={{selected: active}}
+                    accessibilityLabel={`Intensidad ${option.label}`}>
+                    <Text
+                      style={[
+                        styles.intensityChipText,
+                        active && styles.intensityChipTextActive,
+                      ]}>
+                      {option.label}
+                    </Text>
+                  </TouchableOpacity>
+                );
+              })}
+            </View>
+            <Text style={styles.sectionHint}>
+              {INTENSITY_OPTIONS.find(o => o.id === highIntensity)?.hint}
+            </Text>
 
             <Text style={styles.modalHint}>
               {hasOverride
@@ -341,6 +508,12 @@ const styles = StyleSheet.create({
     fontSize: 28,
     fontWeight: '700',
   },
+  rangeCenter: {
+    color: COLORS.text,
+    fontSize: 14,
+    fontWeight: '600',
+    marginTop: SPACING.xs,
+  },
   rangeHint: {
     color: COLORS.textSecondary,
     fontSize: 12,
@@ -353,6 +526,36 @@ const styles = StyleSheet.create({
     fontWeight: '600',
     marginBottom: SPACING.sm,
     marginTop: SPACING.md,
+  },
+  sectionHint: {
+    color: COLORS.textSecondary,
+    fontSize: 12,
+    marginTop: SPACING.sm,
+  },
+  intensityRow: {
+    flexDirection: 'row',
+    gap: SPACING.sm,
+  },
+  intensityChip: {
+    flex: 1,
+    backgroundColor: COLORS.surface,
+    borderRadius: 10,
+    paddingVertical: SPACING.sm,
+    alignItems: 'center',
+    borderWidth: 1,
+    borderColor: COLORS.border,
+  },
+  intensityChipActive: {
+    backgroundColor: COLORS.surfaceActive,
+    borderColor: COLORS.accent,
+  },
+  intensityChipText: {
+    color: COLORS.textSecondary,
+    fontSize: 14,
+    fontWeight: '600',
+  },
+  intensityChipTextActive: {
+    color: COLORS.accent,
   },
   noteSelector: {
     flexDirection: 'row',

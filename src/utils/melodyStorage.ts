@@ -4,16 +4,26 @@
  * Guarda overrides de SongMelodyData por nombre de canto normalizado.
  * Los overrides tienen prioridad sobre los datos estáticos de melodyData.ts.
  *
- * Estructura en AsyncStorage:
+ * Estructura en AsyncStorage (esquema canónico):
  * {
- *   "a la cena del cordero": { originalKey: 9, low: 45, high: 55, ... },
- *   "es paciente": { originalKey: 9, low: 40, high: 55, ... }
+ *   "a la cena del cordero": {
+ *     originalKey: 9,
+ *     melodyMinMidi: 40,
+ *     melodyMaxMidi: 55,
+ *     tessituraCenterMidi: 48,
+ *     highIntensity: "medium",
+ *     ...
+ *   }
  * }
+ *
+ * Al leer se aceptan también los campos heredados `low`, `high` y
+ * `tessitura` y se normalizan al esquema canónico.
  *
  * Clave de AsyncStorage: 'melody_data_overrides'
  */
 import AsyncStorage from '@react-native-async-storage/async-storage';
-import { SongMelodyData } from './melodyTypes';
+import { SongMelodyData, SongMelodyDataInput } from './melodyTypes';
+import { normalizeMelodyData } from './melodyUtils';
 
 const STORAGE_KEY = 'melody_data_overrides';
 
@@ -25,16 +35,26 @@ export async function loadMelodyOverrides(): Promise<Record<string, SongMelodyDa
   try {
     const json = await AsyncStorage.getItem(STORAGE_KEY);
     if (json) {
-      return JSON.parse(json) as Record<string, SongMelodyData>;
+      const parsed = JSON.parse(json) as Record<string, SongMelodyDataInput>;
+      const normalized: Record<string, SongMelodyData> = {};
+      for (const [name, data] of Object.entries(parsed)) {
+        if (data && typeof data === 'object') {
+          normalized[name] = normalizeMelodyData(data);
+        }
+      }
+      return normalized;
     }
   } catch {}
   return {};
 }
 
-export async function saveMelodyOverride(name: string, data: SongMelodyData): Promise<void> {
+export async function saveMelodyOverride(
+  name: string,
+  data: SongMelodyDataInput,
+): Promise<void> {
   try {
     const store = await loadMelodyOverrides();
-    store[normalizeName(name)] = data;
+    store[normalizeName(name)] = normalizeMelodyData(data);
     await AsyncStorage.setItem(STORAGE_KEY, JSON.stringify(store));
   } catch {}
 }
